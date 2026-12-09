@@ -78,6 +78,55 @@ allocator internals. Missing libraries or optional compilers produce explicit
 skips; compilation errors remain failures. Go, NASM, native musl and static
 jemalloc fixtures use their respective toolchains in addition to Zig.
 
+Prepare Bionic runtime fixtures with `./scripts/download-test-libs.sh bionic --build`.
+The catalog covers API 30 (Android 11), 31 (Android 12), 34 (Android 14),
+35 (Android 15), 36 (Android 16) and 37 (Android 17), for ARM64 and x86-64.
+`Dockerfile.bionic-test-libs` pins AOSP runtime APEX revisions for 31/34 and
+official SDK system-image revisions `r02` (ARM64) / `r11` (x86-64) for 30,
+`r02` for 35/36 and `37.0_r06` for 37, with SHA256 checksums for both architectures.
+The SDK calls API 37 `37.0`;
+the libc catalog and test IDs use `37`. Android 12L/13 prebuilt branches still
+carry the older API 31 runtime, while Android 15/16/17 branches carry API 34;
+their branch names alone do not justify additional catalog versions.
+
+For 30/35/36/37, the Ubuntu 24.04 builder uses 7zip to extract the runtime APEX through
+the SDK ZIP's GPT disk, logical partition and Ext filesystem. Each SDK archive
+is about 0.5–0.9 GB per API and architecture. The final image contains only the
+runtimes, license notices and `build-info.txt` provenance, not the system images.
+Extraction preserves the APEX layout under `fixtures/libcs/bionics/<API>/`,
+including `bin/linker64` and `lib64/bionic/`. The libraries retain internal symbols
+but have no DWARF debug info.
+
+Set `ANDROID_NDK_HOME` to an official Android NDK installation to build fixtures
+with its Clang, headers and startup objects. The NDK must support the requested
+API: r26 supports up to 34; r31 supports up to 37. Linux ARM64 hosts need
+NDK r31 or newer; macOS uses the NDK's universal Darwin toolchain. The fixture's
+target API comes from `libcs.toml`, while its loader and runtime libraries come
+from the downloaded APEX.
+Run the detection test on Linux with either debugger:
+
+```bash
+ANDROID_NDK_HOME=/path/to/android-ndk uv run --group tests --extra gdb python -m testsnew -d gdb test_bionic
+ANDROID_NDK_HOME=/path/to/android-ndk uv run --group tests --extra lldb python -m testsnew -d lldb --profile process/lldb-server test_bionic
+ANDROID_NDK_HOME=/path/to/android-ndk uv run --group tests --extra lldb python -m testsnew -d lldb --profile process/qemu-user test_bionic
+```
+
+The test checks the actual libc family, API level, loaded file and exported symbols.
+ELF Android notes can record the minimum build API rather than the runtime release,
+so the test validates API-specific exports instead of relying on that note alone.
+API 30 is marked `known_bug(libc="bionic-30")`: Bionic detection currently requires
+the API 31 symbol `android_reset_stack_guards`, and the version table also lacks
+an API 30 entry. The test still expects Bionic and version 30.
+API 36 also exports `sched_getattr@@LIBC_37`, causing Pwndbg's symbol-based version
+detection to report 37. Its version test is marked `known_bug(libc="bionic-36")`;
+the expected API remains 36. Runtime loading and exports are checked before
+the family and version assertions.
+For Bionic, `process/lldb-server` uses the NDK's Android server, which reports the
+Android ABI so LLDB can load its modules. Other libc fixtures use the host server.
+Known-bug markers cover LLDB's direct launch of an Android ELF on a GNU/Linux host,
+the ABI mismatch with GNU/Linux `gdbserver`, and GDB's missing PID through
+`lldb-server`; those cases still execute and can report XPASS.
+
 ### Architecture-specific QEMU-user tests
 
 `test_qemu_*.py` contains all 65 functions from the former QEMU-user suite,
@@ -227,9 +276,11 @@ async def test_something(ctrl: Controller) -> None:
   the debugger. Explicit executable parameters retain their target and libc.
 - `@pytest.mark.requires(*capabilities, arch=..., os=...)`: skipped, with the
   reason, in the cells that don't have them.
-- `@pytest.mark.known_bug(reason, debugger=..., profile=..., os=..., arch=..., hangs=False)`:
+- `@pytest.mark.known_bug(reason, debugger=..., profile=..., os=..., arch=..., libc=..., hangs=False)`:
   xfail in the matching cells (skip, if the bug makes the test hang). When the
-  bug is fixed, the report lists the test as XPASS.
+  bug is fixed, the report lists the test as XPASS. `libc="bionic-36"` restricts
+  the mark to that `Libc.id`; all supplied selectors must match. Tests without
+  a `libc` parameter do not match a libc selector.
 - `@pytest.mark.libcs(kind="glibc", features={"tcache"}, variants=("debug", "nodebug"))`:
   one test case per libc, passed as the `libc` argument: the host's own libc
   ("system") and the downloaded glibcs of `libcs.toml`
@@ -266,7 +317,7 @@ async def test_something(ctrl: Controller) -> None:
   debug servers they connect to.
 - `binaries/`: the binary recipes, the builder, and the libc and kernel catalogs.
 - `fixtures/programs/`: C, assembly and other source fixtures, shared across targets.
-- `fixtures/libcs/`: downloaded `glibcs/`, `glibcs-nodebug/` and `musls/`; only
+- `fixtures/libcs/`: downloaded `glibcs/`, `glibcs-nodebug/`, `musls/` and `bionics/`; only
   the pinned glibc 2.33 fixture is committed.
 - `fixtures/kernel-images/`: downloaded kernel images and root filesystems.
 - `tests/`: the tests and `conftest.py`, which turns the marks into skips and

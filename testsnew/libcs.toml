@@ -29,3 +29,10 @@ mallocng = "1.2.1"
 [musl.upstream]
 versions = ["1.1.24", "1.2.1", "1.2.2", "1.2.3", "1.2.4", "1.2.5", "1.2.6"]
 dir = "musls"
+
+# Real Android runtime APEXes from AOSP prebuilts or official SDK images:
+#     ./scripts/download-test-libs.sh bionic --build
+# Versions are Android API levels. These libraries have symbols but no DWARF.
+[bionic.upstream]
+versions = ["30", "31", "34", "35", "36", "37"]
+dir = "bionics"

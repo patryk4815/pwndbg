@@ -17,6 +17,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from ..binaries import Libc
+from ..binaries import ndk
 from ..harness import probes
 from ..harness.model import Target
 
@@ -87,13 +89,15 @@ def start_gdbserver(binary: Path, args: list[str], env: dict[str, str]) -> Serve
     return Server(process, int(match[1]), ready=True)
 
 
-def start_lldb_server(binary: Path, args: list[str], env: dict[str, str]) -> Server:
+def start_lldb_server(
+    binary: Path, args: list[str], env: dict[str, str], *, executable: str
+) -> Server:
     read_fd, write_fd = os.pipe()
     with contextlib.ExitStack() as stack:
         stack.callback(os.close, read_fd)
         process = subprocess.Popen(
             [
-                _tool("lldb-server"),
+                executable,
                 "gdbserver",
                 "127.0.0.1:0",
                 "--pipe",
@@ -152,13 +156,26 @@ def start_qemu_user(target: Target, binary: Path, args: list[str], env: dict[str
 
 
 def start_server(
-    connection: str, target: Target, binary: Path, args: list[str], env: dict[str, str]
+    connection: str,
+    target: Target,
+    binary: Path,
+    args: list[str],
+    env: dict[str, str],
+    *,
+    libc: Libc | None = None,
 ) -> Server:
     match connection:
         case "gdbserver":
             return start_gdbserver(binary, args, env)
         case "lldb-server":
-            return start_lldb_server(binary, args, env)
+            # The GNU/Linux server reports a GNU target triple, preventing LLDB
+            # from loading Android modules. Use the NDK's Android server for Bionic.
+            executable = (
+                str(ndk.lldb_server(target.arch))
+                if libc is not None and libc.kind == "bionic"
+                else _tool("lldb-server")
+            )
+            return start_lldb_server(binary, args, env, executable=executable)
         case "debugserver":
             return start_debugserver(binary, args, env)
         case "gdbstub":

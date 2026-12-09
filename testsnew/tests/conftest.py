@@ -4,8 +4,8 @@ How the tests meet the matrix.
 - `async def` tests run in the debugger, with its `Controller` as `ctrl`.
 - `@pytest.mark.subject("kernel")`: select kernel cells for tests without a kernel image parameter.
 - `@pytest.mark.requires("procfs", arch="x86_64", os="linux")`: what the cell must have.
-- `@pytest.mark.known_bug("why", debugger=..., profile=..., os=..., arch=..., hangs=False)`:
-  xfail in the matching cells (skip if the bug makes the test hang).
+- `@pytest.mark.known_bug("why", debugger=..., profile=..., os=..., arch=..., libc=..., hangs=False)`:
+  xfail in the matching cells and libc IDs (skip if the bug makes the test hang).
 - `@pytest.mark.libcs(kind="glibc", features={"tcache"}, variants=("debug", "nodebug"))`:
   one test case per libc, passed as the `libc` argument.
 - `@pytest.mark.kernels`: select kernel cells and pass each matching image as `kernel`.
@@ -40,8 +40,9 @@ def pytest_configure(config: pytest.Config) -> None:
         "subject(name): what the test debugs: process (the default), kernel or firmware",
         "requires(*capabilities, arch=None, os=None): what the cell the test runs in must have",
         (
-            "known_bug(reason, *, debugger=None, profile=None, os=None, arch=None, hangs=False): "
-            "a bug in the matching cells, xfail there (skip if it hangs)"
+            "known_bug(reason, *, debugger=None, profile=None, os=None, arch=None, "
+            "libc=None, hangs=False): "
+            "a bug in the matching cells and libc IDs, xfail there (skip if it hangs)"
         ),
         "libcs(kind='glibc', features=(), variants=('debug',)): one test case per libc",
         "kernels: run on all catalog images and CPU variants matching the target",
@@ -146,12 +147,15 @@ def _skip_reason(item: pytest.Item, cell: Cell) -> str | None:
     return None
 
 
-def _matches(mark: pytest.Mark, cell: Cell) -> bool:
+def _matches(mark: pytest.Mark, cell: Cell, item: pytest.Item) -> bool:
+    callspec = getattr(item, "callspec", None)
+    libc = callspec.params.get("libc") if callspec is not None else None
     for key, actual in (
         ("debugger", cell.debugger),
         ("profile", cell.profile.name),
         ("os", cell.target.os),
         ("arch", cell.target.arch),
+        ("libc", libc.id if isinstance(libc, Libc) else None),
     ):
         wanted = _as_set(mark.kwargs.get(key))
         if wanted is not None and actual not in wanted:
@@ -179,7 +183,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(pytest.mark.skip(reason=reason))
             continue
         for mark in item.iter_markers("known_bug"):
-            if not _matches(mark, cell):
+            if not _matches(mark, cell, item):
                 continue
             why = mark.args[0] if mark.args else "known bug"
             if mark.kwargs.get("hangs"):

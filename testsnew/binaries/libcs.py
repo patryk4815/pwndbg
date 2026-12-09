@@ -15,6 +15,7 @@ from ..harness import paths
 from ..harness import probes
 from ..harness.model import Target
 from ..harness.model import host_target
+from . import ndk
 
 LIBCS_TOML = paths.TESTSNEW / "libcs.toml"
 _GLIBC_LD = {"x86_64": "ld-linux-x86-64.so.2", "aarch64": "ld-linux-aarch64.so.1"}
@@ -62,10 +63,17 @@ class Libc:
         if self.root is not None:
             if target.os != "linux" or self.arch != target.arch:
                 return f"{self.id} is for {self.arch}-linux, not {target}"
+            if self.kind == "bionic":
+                try:
+                    ndk.toolchain()
+                except FileNotFoundError as e:
+                    return str(e)
             required = self.inputs()
             missing = next((p for p in required if not p.exists()), None)
             if missing is not None:
-                return f"{missing.relative_to(paths.REPO_ROOT)} isn't downloaded (./scripts/download-test-libs.sh {self.kind})"
+                if missing.is_relative_to(self.root):
+                    return f"{missing.relative_to(paths.REPO_ROOT)} isn't downloaded (./scripts/download-test-libs.sh {self.kind})"
+                return f"{missing} is missing from the Android NDK"
         return None
 
     def zig_target(self, target: Target) -> str:
@@ -81,6 +89,13 @@ class Libc:
     def link_flags(self, *, static: bool | None = None) -> tuple[str, ...]:
         use_static = self._static(static)
         flags: tuple[str, ...] = ("-static",) if use_static else ()
+        if self.kind == "bionic" and self.root is not None:
+            if use_static:
+                raise ValueError("the Bionic catalog only supplies dynamic runtime libraries")
+            return (
+                f"-Wl,--dynamic-linker={self.root / 'bin/linker64'}",
+                f"-Wl,-rpath={self.root / 'lib64/bionic'}",
+            )
         if self.kind == "glibc" and self.root is not None:
             ld = self.root / _GLIBC_LD.get(self.arch, "ld.so")
             return (*flags, f"-Wl,-rpath={self.root}", f"-Wl,--dynamic-linker={ld}")
@@ -117,6 +132,21 @@ class Libc:
     def inputs(self) -> tuple[Path, ...]:
         if self.root is None:
             return ()
+        if self.kind == "bionic":
+            toolchain = ndk.toolchain()
+            sysroot = toolchain / "sysroot"
+            libraries = sysroot / "usr/lib" / f"{self.arch}-linux-android" / self.version
+            return (
+                self.root / "bin/linker64",
+                self.root / "lib64/bionic/libc.so",
+                self.root / "lib64/bionic/libdl.so",
+                self.root / "build-info.txt",
+                toolchain.parents[3] / "source.properties",
+                sysroot / "usr/include/stdlib.h",
+                libraries / "crtbegin_dynamic.o",
+                libraries / "crtend_android.o",
+                libraries / "libc.so",
+            )
         if self.kind == "musl":
             lib = self.root / "lib"
             return (
@@ -230,6 +260,18 @@ def catalog() -> tuple[Libc, ...]:
                     linkage=linkage,
                 )
             )
+    bionic = _catalog().get("bionic", {}).get("upstream", {})
+    for version in bionic.get("versions", ()):
+        result.append(
+            Libc(
+                f"bionic-{version}",
+                "bionic",
+                version,
+                debug=False,
+                root=paths.LIBCS_DIR / bionic["dir"] / version,
+                arch=arch,
+            )
+        )
     return tuple(result)
 
 

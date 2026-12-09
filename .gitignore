@@ -87,6 +87,7 @@ venv/
 !/testsnew/fixtures/libcs/glibcs/2.33/**
 /testsnew/fixtures/libcs/glibcs-nodebug/
 /testsnew/fixtures/libcs/musls/
+/testsnew/fixtures/libcs/bionics/
 
 # QEMU test images
 /testsnew/fixtures/kernel-images/

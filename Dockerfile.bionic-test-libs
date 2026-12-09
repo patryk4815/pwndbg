@@ -1,0 +1,67 @@
+# Runtime fixtures extracted by ./scripts/download-test-libs.sh bionic --build.
+# Each /bionics/<API>/ preserves the com.android.runtime APEX payload:
+#   bin/linker64
+#   lib64/bionic/{libc,libm,libdl,libdl_android}.so
+#   build-info.txt         (source revision, architecture and archive checksum)
+# This supplies runtime libraries, not NDK headers or startup objects.
+
+FROM --platform=$BUILDPLATFORM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base-builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    unzip \
+    e2fsprogs \
+    binutils \
+    7zip \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY scripts/extract-one-bionic.sh /extract-one-bionic.sh
+ARG TARGETARCH
+
+# Add an API here with its source revision, ARM64/x86-64 checksums and COPY below.
+# Android 11 SDK images use different archive revisions for each architecture.
+FROM base-builder AS build-30
+RUN SOURCE_REVISION=r02; \
+    if [ "${TARGETARCH}" = amd64 ]; then SOURCE_REVISION=r11; fi; \
+    bash /extract-one-bionic.sh 30 sdk "${SOURCE_REVISION}" "${TARGETARCH}" \
+    cb50112cf2dd234a71e2a29b0241c23dbb37dd5fc3156c68cc9c49d0f58ad304 \
+    8d591034a4244a920d7a3ec274bb1734dd6474a3d8c11d0fce902010db3a13aa
+
+# AOSP's Android 12 runtime.
+FROM base-builder AS build-31
+RUN bash /extract-one-bionic.sh 31 aosp 7b5a7c7117dbd3243344b8f9d9076ea983e1afb0 "${TARGETARCH}" \
+    ec2500bcef83fc2856433d20fda8dd7adf14a7c430375c1c8441d2c4ba6acb0f \
+    aadf3459ad61a5735a4d5f2c18457f7f67c209e957aad976d61c2692233d22ef
+
+# AOSP's android14-dev runtime.
+FROM base-builder AS build-34
+RUN bash /extract-one-bionic.sh 34 aosp 98857cec0a64b4524a3d1acfa9848dd7a8f3487b "${TARGETARCH}" \
+    83bf0dce249728dae48149b80d28b48115c54adad95a352120d58a6ac669d1fc \
+    11c91be1e1f1fe19af790a0c3a6f9db6e8e36d0ab74e403aabb3b81bbe31bdd9
+
+# Newer prebuilts/runtime branches still contain API 34. Use official SDK
+# system-image archives for Android 15/16/17, pinned by revision and SHA256.
+FROM base-builder AS build-35
+RUN bash /extract-one-bionic.sh 35 sdk r02 "${TARGETARCH}" \
+    1e6ae4fca6449c07278a333311f0ef29c5101d1e3e18ba48fbe9bd2dc5006926 \
+    6dd7de33e63ef105cf2fabea6badda1dbe7665c96d8908e5f6e1407e63ff4556
+
+FROM base-builder AS build-36
+RUN bash /extract-one-bionic.sh 36 sdk r02 "${TARGETARCH}" \
+    c6194eb8ace128b174ea86b5fbc0c78204147123b3b5ce6d0e3d615a06ad31d1 \
+    e1b9d9fb665001ef27b16e57d8762a2d54aec6bff617e17506edb8676667b9da
+
+# The SDK names the Android 17 archive/API 37.0; the libc catalog uses API 37.
+FROM base-builder AS build-37
+RUN bash /extract-one-bionic.sh 37 sdk r06 "${TARGETARCH}" \
+    ffccd67f6e26b1f4911854ba4e8510b2990ab6c71af33f71864d38bf5d80c57e \
+    a80ad9f0f8b487df146df1c1412ee4744ba95dde471b601843b8039616be28d2 37.0
+
+FROM scratch
+COPY --from=build-30 /bionics/30 /bionics/30
+COPY --from=build-31 /bionics/31 /bionics/31
+COPY --from=build-34 /bionics/34 /bionics/34
+COPY --from=build-35 /bionics/35 /bionics/35
+COPY --from=build-36 /bionics/36 /bionics/36
+COPY --from=build-37 /bionics/37 /bionics/37

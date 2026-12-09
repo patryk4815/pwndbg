@@ -70,7 +70,12 @@ async def _run(pc: Any, test: Callable[[Controller], Coroutine[Any, Any, None]])
                 return
 
             server = servers.start_server(
-                connection, self.binary_target(debuggee), binary, args, env
+                connection,
+                self.binary_target(debuggee),
+                binary,
+                args,
+                env,
+                libc=self.binary_libc(debuggee),
             )
             deadline = time.monotonic() + 15
             while True:

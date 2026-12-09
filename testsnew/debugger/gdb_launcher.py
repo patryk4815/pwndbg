@@ -64,7 +64,12 @@ class GDBController(Controller):
             self._execute("starti")
         else:
             server = servers.start_server(
-                connection, self.binary_target(debuggee), binary, args, env
+                connection,
+                self.binary_target(debuggee),
+                binary,
+                args,
+                env,
+                libc=self.binary_libc(debuggee),
             )
             self._connect(server)
         self._show_context()

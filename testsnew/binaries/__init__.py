@@ -22,6 +22,7 @@ from ..harness.model import Cell
 from ..harness.model import Target
 from ..harness.model import host_target
 from . import libcs
+from . import ndk
 from .builder import OUT
 from .builder import OUT_OBJ
 from .builder import SRC
@@ -138,7 +139,16 @@ class Resolved:
             required_tools = (Tool.GO,)
         else:
             compiler = self._compiler()
-            required_tools = () if compiler in (Tool.ZIG_CC, Tool.ZIG_CXX) else (compiler,)
+            if compiler in (Tool.NDK_CC, Tool.NDK_CXX):
+                try:
+                    ndk.toolchain()
+                except FileNotFoundError as e:
+                    return str(e)
+            required_tools = (
+                ()
+                if compiler in (Tool.ZIG_CC, Tool.ZIG_CXX, Tool.NDK_CC, Tool.NDK_CXX)
+                else (compiler,)
+            )
             native = host_target()
             if required_tools and (self.target.arch, self.target.os) != (native.arch, native.os):
                 return f"{compiler.value} builds native fixtures for {host_target()}, not {self.target}"
@@ -153,6 +163,8 @@ class Resolved:
         assert isinstance(self.binary, Binary) and self.libc is not None
         if self.binary.compiler is not None:
             return self.binary.compiler
+        if self.libc.kind == "bionic":
+            return Tool.NDK_CXX if self.binary.cxx else Tool.NDK_CC
         if self.libc.kind == "musl" and self.libc.root is not None:
             return Tool.CC
         if self.libc.kind == "musl" and self.libc.id.startswith("system-musl"):
@@ -227,11 +239,13 @@ class Resolved:
             ]
         else:
             compiler = self._compiler()
-            target_flags = (
-                ("-target", libc.zig_target(target))
-                if compiler in (Tool.ZIG_CC, Tool.ZIG_CXX)
-                else ()
-            )
+            target_flags: tuple[str, ...]
+            if compiler in (Tool.ZIG_CC, Tool.ZIG_CXX):
+                target_flags = ("-target", libc.zig_target(target))
+            elif compiler in (Tool.NDK_CC, Tool.NDK_CXX):
+                target_flags = (f"--target={target.arch}-linux-android{libc.version}",)
+            else:
+                target_flags = ()
             argv = (
                 compiler,
                 *target_flags,

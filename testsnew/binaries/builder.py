@@ -28,6 +28,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import ndk
+
 
 class Tool(enum.Enum):
     ZIG_CC = "zig cc"
@@ -35,6 +37,8 @@ class Tool(enum.Enum):
     CC = "gcc"
     CXX = "g++"
     MUSL_CC = "musl-gcc"
+    NDK_CC = "Android NDK clang"
+    NDK_CXX = "Android NDK clang++"
     NASM = "nasm"
     LD = "ld"
     X86_LD = "x86_64-linux-gnu-ld"
@@ -100,6 +104,12 @@ def _tool_argv(tool: Tool) -> list[str]:
             return [zig(), "cc"]
         case Tool.ZIG_CXX:
             return [zig(), "c++"]
+        case Tool.NDK_CC | Tool.NDK_CXX:
+            try:
+                toolchain = ndk.toolchain()
+            except FileNotFoundError as e:
+                raise ToolNotFound(str(e)) from e
+            return [str(toolchain / "bin" / ("clang++" if tool is Tool.NDK_CXX else "clang"))]
     path = shutil.which(tool.value)
     if path is None:
         raise ToolNotFound(f"{tool.value} not found in PATH")

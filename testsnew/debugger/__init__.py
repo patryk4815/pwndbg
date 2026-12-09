@@ -17,6 +17,7 @@ from typing import Any
 from ..binaries import Assembly
 from ..binaries import Binary
 from ..binaries import Executable
+from ..binaries import Libc
 from ..binaries import Resolved
 from ..binaries import resolve
 from ..harness import paths
@@ -138,6 +139,9 @@ class Controller:
         return (
             self.cell.target if isinstance(debuggee, Path) else resolve(debuggee, self.cell).target
         )
+
+    def binary_libc(self, debuggee: Debuggee) -> Libc | None:
+        return None if isinstance(debuggee, Path) else resolve(debuggee, self.cell).libc
 
 
 def break_at_sym(symbol: str) -> None:
