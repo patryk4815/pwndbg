@@ -14,6 +14,7 @@ import dataclasses
 import enum
 import functools
 import hashlib
+import importlib.util
 import json
 import os
 import shlex
@@ -28,8 +29,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ndk
-
 
 class Tool(enum.Enum):
     ZIG_CC = "zig cc"
@@ -37,8 +36,6 @@ class Tool(enum.Enum):
     CC = "gcc"
     CXX = "g++"
     MUSL_CC = "musl-gcc"
-    NDK_CC = "Android NDK clang"
-    NDK_CXX = "Android NDK clang++"
     NASM = "nasm"
     LD = "ld"
     X86_LD = "x86_64-linux-gnu-ld"
@@ -67,6 +64,7 @@ Arg = str | Tool | _Placeholder
 class Step:
     argv: tuple[Arg, ...]
     env: tuple[tuple[str, str], ...] = ()
+    zig_libc: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -98,18 +96,22 @@ class ToolNotFound(Exception):
     pass
 
 
+class MissingToolchain(str):
+    """A missing build tool, as distinct from an incompatible target or fixture."""
+
+    __slots__ = ()
+
+
+def has_zig() -> bool:
+    return importlib.util.find_spec("ziglang") is not None or shutil.which("zig") is not None
+
+
 def _tool_argv(tool: Tool) -> list[str]:
     match tool:
         case Tool.ZIG_CC:
             return [zig(), "cc"]
         case Tool.ZIG_CXX:
             return [zig(), "c++"]
-        case Tool.NDK_CC | Tool.NDK_CXX:
-            try:
-                toolchain = ndk.toolchain()
-            except FileNotFoundError as e:
-                raise ToolNotFound(str(e)) from e
-            return [str(toolchain / "bin" / ("clang++" if tool is Tool.NDK_CXX else "clang"))]
     path = shutil.which(tool.value)
     if path is None:
         raise ToolNotFound(f"{tool.value} not found in PATH")
@@ -193,7 +195,13 @@ class Builder:
             return BuildResult(spec, BuildStatus.BUILT)
 
     def commands(self, spec: BuildSpec, out: Path) -> list[tuple[list[str], dict[str, str]]]:
-        return [(self._render(spec, s, out), dict(s.env)) for s in spec.steps]
+        commands = []
+        for step in spec.steps:
+            env = dict(step.env)
+            if step.zig_libc is not None:
+                env["ZIG_LIBC"] = str(out.with_name(f"{out.name}.zig-libc.txt"))
+            commands.append((self._render(spec, step, out), env))
+        return commands
 
     def cache_key(self, spec: BuildSpec) -> str:
         digest = hashlib.sha256()
@@ -207,6 +215,8 @@ class Builder:
                 for a in s.argv
             ]
             digest.update(json.dumps([argv, s.env]).encode())
+            if s.zig_libc is not None:
+                digest.update(s.zig_libc.encode())
         if isinstance(spec.source, InlineSource):
             digest.update(json.dumps([spec.source.name, spec.source.text]).encode())
         else:
@@ -242,18 +252,20 @@ class Builder:
         else:
             source = spec.source
         log: list[str] = []
-        for s in spec.steps:
-            try:
-                argv = self._render(spec, s, out)
-            except ToolNotFound as e:
-                return str(e)
-            env_prefix = "".join(f"{k}={shlex.quote(v)} " for k, v in s.env)
+        try:
+            commands = self.commands(spec, out)
+        except ToolNotFound as e:
+            return str(e)
+        for step, (argv, env) in zip(spec.steps, commands, strict=True):
+            if step.zig_libc is not None:
+                Path(env["ZIG_LIBC"]).write_text(step.zig_libc)
+            env_prefix = "".join(f"{k}={shlex.quote(v)} " for k, v in env.items())
             log.append(f"$ cd {shlex.quote(str(source.parent))} && {env_prefix}{shlex.join(argv)}")
             try:
                 result = subprocess.run(
                     argv,
                     cwd=source.parent,
-                    env={**os.environ, **dict(s.env)},
+                    env={**os.environ, **env},
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,

@@ -16,6 +16,8 @@ from ..harness import probes
 from ..harness.model import Target
 from ..harness.model import host_target
 from . import ndk
+from .builder import MissingToolchain
+from .builder import has_zig
 
 LIBCS_TOML = paths.TESTSNEW / "libcs.toml"
 _GLIBC_LD = {"x86_64": "ld-linux-x86-64.so.2", "aarch64": "ld-linux-aarch64.so.1"}
@@ -59,7 +61,7 @@ class Libc:
             if target.os != "linux" or target.arch != host.arch:
                 return f"the host musl compiler is for {host.arch}-linux, not {target}"
             if shutil.which("musl-gcc") is None:
-                return "musl-gcc is required for the host musl fixtures"
+                return MissingToolchain("musl-gcc is required for the host musl fixtures")
         if self.root is not None:
             if target.os != "linux" or self.arch != target.arch:
                 return f"{self.id} is for {self.arch}-linux, not {target}"
@@ -67,19 +69,41 @@ class Libc:
                 try:
                     ndk.toolchain()
                 except FileNotFoundError as e:
-                    return str(e)
+                    return MissingToolchain(str(e))
+                if not has_zig():
+                    return MissingToolchain("Zig is required to build Bionic fixtures")
             required = self.inputs()
             missing = next((p for p in required if not p.exists()), None)
             if missing is not None:
                 if missing.is_relative_to(self.root):
                     return f"{missing.relative_to(paths.REPO_ROOT)} isn't downloaded (./scripts/download-test-libs.sh {self.kind})"
-                return f"{missing} is missing from the Android NDK"
+                return MissingToolchain(f"{missing} is missing from the Android NDK")
         return None
 
     def zig_target(self, target: Target) -> str:
         if self.kind == "glibc" and self.root is not None:
             return f"{target.arch}-linux-gnu.{self.version}"
+        if self.kind == "bionic":
+            return f"{target.arch}-linux-android.{self.version}"
         return target.triple
+
+    def _bionic_libraries(self, sysroot: Path) -> Path:
+        return sysroot / "usr/lib" / f"{self.arch}-linux-android" / self.version
+
+    def bionic_zig_libc(self) -> str:
+        sysroot = ndk.toolchain() / "sysroot"
+        triple = f"{self.arch}-linux-android"
+        libraries = self._bionic_libraries(sysroot)
+        # Zig's external-libc descriptor supplies the headers, CRT and library search path.
+        return (
+            f"include_dir={sysroot / 'usr/include'}\n"
+            f"sys_include_dir={sysroot / 'usr/include' / triple}\n"
+            f"crt_dir={libraries}\n"
+            "msvc_lib_dir=\n"
+            "kernel32_lib_dir=\n"
+            f"cc_dir={libraries}\n"
+            "darwin_sdk_dir=\n"
+        )
 
     def _static(self, static: bool | None) -> bool:
         if static is not None:
@@ -121,6 +145,11 @@ class Libc:
         return flags
 
     def link_tail_flags(self, *, static: bool | None = None) -> tuple[str, ...]:
+        if self.kind == "bionic" and self.root is not None:
+            # Keep libdl in DT_NEEDED so the loader finds it through the
+            # executable's RUNPATH when libc.so needs it.
+            libraries = self._bionic_libraries(ndk.toolchain() / "sysroot")
+            return (f"-L{libraries}", "-Wl,--no-as-needed", "-ldl")
         if self.kind == "musl" and self.root is not None:
             lib = self.root / "lib"
             return (
@@ -135,7 +164,7 @@ class Libc:
         if self.kind == "bionic":
             toolchain = ndk.toolchain()
             sysroot = toolchain / "sysroot"
-            libraries = sysroot / "usr/lib" / f"{self.arch}-linux-android" / self.version
+            libraries = self._bionic_libraries(sysroot)
             return (
                 self.root / "bin/linker64",
                 self.root / "lib64/bionic/libc.so",
@@ -146,6 +175,8 @@ class Libc:
                 libraries / "crtbegin_dynamic.o",
                 libraries / "crtend_android.o",
                 libraries / "libc.so",
+                libraries / "libdl.so",
+                libraries / "libm.so",
             )
         if self.kind == "musl":
             lib = self.root / "lib"

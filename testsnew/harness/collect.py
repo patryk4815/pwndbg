@@ -26,6 +26,7 @@ from ..binaries import Assembly
 from ..binaries import Binary
 from ..binaries import Executable
 from ..binaries.builder import BuildSpec
+from ..binaries.builder import MissingToolchain
 from ..binaries.libcs import Libc
 from ..harness import paths
 from .model import CELL_ENV
@@ -40,9 +41,11 @@ class Case:
     builds: tuple[BuildSpec, ...]
 
 
-def collect(cell: Cell, tests_dir: Path = paths.TESTS_DIR) -> list[Case]:
+def collect(
+    cell: Cell, tests_dir: Path = paths.TESTS_DIR, *, require_toolchains: bool = False
+) -> list[Case]:
     os.environ[CELL_ENV] = cell.to_json()
-    collector = _Collector(cell)
+    collector = _Collector(cell, require_toolchains)
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         status = pytest.main(
@@ -64,19 +67,27 @@ def collect(cell: Cell, tests_dir: Path = paths.TESTS_DIR) -> list[Case]:
 
 
 class _Collector:
-    def __init__(self, cell: Cell):
+    def __init__(self, cell: Cell, require_toolchains: bool):
         self.cell = cell
+        self.require_toolchains = require_toolchains
         self.cases: list[Case] = []
 
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         for item in session.items:
             reason = _skip_reason(item)
-            builds: tuple[BuildSpec, ...] = ()
+            builds: list[BuildSpec] = []
             if reason is None:
-                builds = tuple(self._builds(item))
-            self.cases.append(Case(item.nodeid, reason, builds))
+                for build in self._builds(item):
+                    if isinstance(build, MissingToolchain):
+                        if self.require_toolchains:
+                            reason = build
+                            builds.clear()
+                            break
+                    else:
+                        builds.append(build)
+            self.cases.append(Case(item.nodeid, reason, tuple(builds)))
 
-    def _builds(self, item: pytest.Item) -> Iterable[BuildSpec]:
+    def _builds(self, item: pytest.Item) -> Iterable[BuildSpec | MissingToolchain]:
         if not isinstance(item, pytest.Function):
             return
         callspec = getattr(item, "callspec", None)
@@ -90,7 +101,9 @@ class _Collector:
         seen: set[str] = set()
         for executable in dependencies:
             resolved = executable.resolve(self.cell)
-            if resolved.unavailable_reason() is not None:
+            if (reason := resolved.unavailable_reason()) is not None:
+                if isinstance(reason, MissingToolchain):
+                    yield reason
                 continue
             spec = resolved.spec()
             if spec.path not in seen:

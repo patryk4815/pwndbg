@@ -19,7 +19,9 @@ uv run python -m testsnew --collect-only -d lldb
 
 Other options: `-j` (parallel test cases), `-s` (serial), `-p` (post-mortem
 pdb, implies `-s`), `-v` (output of every test), `--timeout` (seconds per test
-case, scaled by the profile's `timeout_factor`).
+case, scaled by the profile's `timeout_factor`). Use `--require all-toolchains`
+to fail selected tests that need a missing build tool or Android NDK component.
+Skips for unsupported targets, missing runtime fixtures and known bugs still apply.
 The kernel profile uses a factor of three: its default limit is 360 seconds,
 including the VM boot and command checks.
 
@@ -79,6 +81,9 @@ skips; compilation errors remain failures. Go, NASM, native musl and static
 jemalloc fixtures use their respective toolchains in addition to Zig.
 
 Prepare Bionic runtime fixtures with `./scripts/download-test-libs.sh bionic --build`.
+The libc workflow tests Bionic on Linux ARM64. It pulls a prepared runtime image
+from GHCR and builds it when the Dockerfile or extraction script changes, or
+when the image is unavailable. The workflow caches the pinned Android NDK separately.
 The catalog covers API 30 (Android 11), 31 (Android 12), 34 (Android 14),
 35 (Android 15), 36 (Android 16) and 37 (Android 17), for ARM64 and x86-64.
 `Dockerfile.bionic-test-libs` pins AOSP runtime APEX revisions for 31/34 and
@@ -97,9 +102,10 @@ Extraction preserves the APEX layout under `fixtures/libcs/bionics/<API>/`,
 including `bin/linker64` and `lib64/bionic/`. The libraries retain internal symbols
 but have no DWARF debug info.
 
-Set `ANDROID_NDK_HOME` to an official Android NDK installation to build fixtures
-with its Clang, headers and startup objects. The NDK must support the requested
-API: r26 supports up to 34; r31 supports up to 37. Linux ARM64 hosts need
+Set `ANDROID_NDK_HOME` to an official Android NDK installation. Zig builds the
+fixtures using Android headers, startup objects and stub libraries from its
+sysroot. The NDK must support the requested API: r26 supports up to 34; r31
+supports up to 37. Linux ARM64 hosts need
 NDK r31 or newer; macOS uses the NDK's universal Darwin toolchain. The fixture's
 target API comes from `libcs.toml`, while its loader and runtime libraries come
 from the downloaded APEX.

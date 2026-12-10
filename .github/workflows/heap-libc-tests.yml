@@ -1,12 +1,12 @@
 name: Heap Libc Version Tests
 
-# Builds the per-libc images AND runs the heap tests against each libc version
+# Builds the per-libc images and runs tests against each libc version.
 # Jobs:
 #   changes            - paths-filter gate: anything relevant changes? which (if any) image(s) need a rebuild.
 #   heap-libc-versions - per {libc, arch}: pull the <libc>-test-libs image (or build + push it when its
 #                        inputs changed), extract the libc trees, then compile the per-version test
-#                        binaries and run the heap tests against them.
-#   create-manifest    - combine the per-arch images into the multi-arch :latest manifest.
+#                        binaries and run the matching tests.
+#   create-manifest    - publish :latest from the per-arch images.
 
 on:
   workflow_dispatch:
@@ -33,6 +33,7 @@ jobs:
       relevant: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.relevant == 'true' }}
       glibc_image: ${{ steps.filter.outputs.glibc_image }}
       musl_image: ${{ steps.filter.outputs.musl_image }}
+      bionic_image: ${{ steps.filter.outputs.bionic_image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,6 +54,7 @@ jobs:
               - 'testsnew/tests/test_glibc*'
               - 'testsnew/tests/test_heap_glibc_versions*'
               - 'testsnew/tests/test_musl*'
+              - 'testsnew/tests/test_bionic.py'
               - 'testsnew/tests/test_mallocng*'
               - 'testsnew/tests/test_command_dt*'
               - 'testsnew/tests/heap_helpers.py'
@@ -69,10 +71,13 @@ jobs:
               - 'testsnew/fixtures/programs/heap_find_fake_fast.native.c'
               - 'testsnew/fixtures/programs/heap_glibc2.43.native.c'
               - 'testsnew/fixtures/programs/heap_musl.native.c'
+              - 'testsnew/fixtures/programs/reference-binary.native.c'
               - 'Dockerfile.glibc-test-libs'
               - 'Dockerfile.musl-test-libs'
+              - 'Dockerfile.bionic-test-libs'
               - 'scripts/build-one-glibc.sh'
               - 'scripts/build-one-musl.sh'
+              - 'scripts/extract-one-bionic.sh'
               - '.github/workflows/heap-libc-tests.yml'
             glibc_image:
               - 'Dockerfile.glibc-test-libs'
@@ -80,6 +85,9 @@ jobs:
             musl_image:
               - 'Dockerfile.musl-test-libs'
               - 'scripts/build-one-musl.sh'
+            bionic_image:
+              - 'Dockerfile.bionic-test-libs'
+              - 'scripts/extract-one-bionic.sh'
 
   heap-libc-versions:
     needs: changes
@@ -124,6 +132,14 @@ jobs:
             artifact_dir: musls
             sentinel: lib/libc.a
             test_filter: "test_musl_versions|test_mallocng"
+          - libc: bionic
+            arch: aarch64
+            runs_on: ubuntu-24.04-arm
+            image: bionic-test-libs
+            dockerfile: Dockerfile.bionic-test-libs
+            artifact_dir: bionics
+            sentinel: lib64/bionic/libc.so
+            test_filter: "test_bionic"
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 120
     steps:
@@ -136,12 +152,14 @@ jobs:
         env:
           GLIBC_IMG: ${{ needs.changes.outputs.glibc_image }}
           MUSL_IMG: ${{ needs.changes.outputs.musl_image }}
+          BIONIC_IMG: ${{ needs.changes.outputs.bionic_image }}
         run: |
           set -euo pipefail
           echo "IMAGE=ghcr.io/pwndbg/${{ matrix.image }}" >> "$GITHUB_ENV"
           case "${{ matrix.libc }}" in
             glibc) image_changed="${GLIBC_IMG}" ;;
             musl) image_changed="${MUSL_IMG}" ;;
+            bionic) image_changed="${BIONIC_IMG}" ;;
           esac
           if [ "${image_changed}" != "true" ]; then
             mode=pull
@@ -156,8 +174,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Pull ${{ matrix.libc }} image
+        id: pull
+        if: steps.mode.outputs.mode == 'pull'
+        continue-on-error: true
+        run: docker pull "${IMAGE}:${{ matrix.arch }}"
+
       - name: Log in to GHCR
-        if: steps.mode.outputs.mode == 'push'
+        id: registry
+        if: >-
+          steps.mode.outputs.mode == 'push' ||
+          (matrix.libc == 'bionic' && steps.pull.outcome == 'failure' &&
+          github.ref == 'refs/heads/dev' && github.event_name != 'pull_request')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -175,16 +203,6 @@ jobs:
           cache-from: type=registry,ref=ghcr.io/pwndbg/${{ matrix.image }}:buildcache-${{ matrix.arch }}
           cache-to: ${{ steps.mode.outputs.mode == 'push' && format('type=registry,ref=ghcr.io/pwndbg/{0}:buildcache-{1},mode=max', matrix.image, matrix.arch) || '' }}
 
-      - name: Push ${{ matrix.libc }} image
-        if: steps.mode.outputs.mode == 'push'
-        run: docker push "${IMAGE}:${{ matrix.arch }}"
-
-      - name: Pull ${{ matrix.libc }} image
-        id: pull
-        if: steps.mode.outputs.mode == 'pull'
-        continue-on-error: true
-        run: docker pull "${IMAGE}:${{ matrix.arch }}"
-
       - name: Build ${{ matrix.libc }} image (pull fallback)
         if: steps.mode.outputs.mode == 'pull' && steps.pull.outcome == 'failure'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -194,6 +212,11 @@ jobs:
           load: true
           tags: ghcr.io/pwndbg/${{ matrix.image }}:${{ matrix.arch }}
           cache-from: type=registry,ref=ghcr.io/pwndbg/${{ matrix.image }}:buildcache-${{ matrix.arch }}
+          cache-to: ${{ steps.registry.outcome == 'success' && format('type=registry,ref=ghcr.io/pwndbg/{0}:buildcache-{1},mode=max', matrix.image, matrix.arch) || '' }}
+
+      - name: Push ${{ matrix.libc }} image
+        if: steps.registry.outcome == 'success'
+        run: docker push "${IMAGE}:${{ matrix.arch }}"
 
       - name: Extract ${{ matrix.libc }} artifacts
         run: |
@@ -221,6 +244,12 @@ jobs:
               ls -la "${root}/${ver}" 2>/dev/null || true
               exit 1
             fi
+            if [ "${{ matrix.libc }}" = bionic ]; then
+              test -x "${root}/${ver}/bin/linker64"
+              test -s "${root}/${ver}/lib64/bionic/libdl.so"
+              grep -Fxq "api=${ver}" "${root}/${ver}/build-info.txt"
+              grep -Fxq 'architecture=arm64' "${root}/${ver}/build-info.txt"
+            fi
           done
           echo "Verified ${{ matrix.libc }} artifacts for: ${versions}"
           if [ "${{ matrix.libc }}" = "glibc" ]; then
@@ -234,6 +263,7 @@ jobs:
           fi
 
       - name: Run ${{ matrix.libc }} version tests
+        if: matrix.libc != 'bionic'
         run: |
           docker compose run -T --rm --quiet-pull -v "$(pwd):/pwndbg" ubuntu24.04 bash -c '
             set -eo pipefail
@@ -245,6 +275,43 @@ jobs:
             $UV_RUN_TEST gdb --batch --nx
             $UV_RUN_TEST python -m testsnew -j 4 -d gdb --profile process/direct "${{ matrix.test_filter }}"
           '
+
+      - name: Cache Android NDK archive
+        if: matrix.libc == 'bionic'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/android-ndk-r31-beta1-linux-arm64.zip
+          key: android-ndk-r31-beta1-linux-arm64-5f11af4de8ab987d
+
+      - name: Prepare Android NDK
+        if: matrix.libc == 'bionic'
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/android-ndk-r31-beta1-linux-arm64.zip"
+          if [ ! -f "$archive" ]; then
+            curl --fail --location --silent --show-error --retry 5 --output "${archive}.tmp" \
+              https://dl.google.com/android/repository/android-ndk-r31-beta1-linux-arm64.zip
+            mv "${archive}.tmp" "$archive"
+          fi
+          echo "5f11af4de8ab987d2f63ae485c3bc1fc0f90dffcc41716fe0ef70a6f581847f9  $archive" | sha256sum --check
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+
+      - name: Run Bionic version tests (GDB and LLDB)
+        if: matrix.libc == 'bionic'
+        run: |
+          docker compose run -T --rm --quiet-pull -v "$(pwd):/pwndbg" \
+            -v "${RUNNER_TEMP}/android-ndk-r31-beta1:/ndk:ro" \
+            -e ANDROID_NDK_HOME=/ndk -e PWNDBG_NO_AUTOUPDATE=1 -e DEBUGINFOD_URLS= \
+            ubuntu24.04 bash -c '
+              set -eo pipefail
+              source scripts/common.sh
+              set -u
+              $UV_RUN_TEST gdb --batch --nx
+              status=0
+              $UV_RUN_TEST python -m testsnew --require all-toolchains -j 4 -d gdb --profile process/direct test_bionic || status=1
+              $UV_RUN_TEST python -m testsnew --require all-toolchains -j 4 -d lldb --profile process/lldb-server test_bionic || status=1
+              exit "$status"
+            '
 
   create-manifest:
     needs: [changes, heap-libc-versions]
@@ -259,10 +326,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Create :latest multi-arch manifests
+      - name: Create :latest manifests
         run: |
           set -euo pipefail
           for libc in glibc musl; do
             img="ghcr.io/pwndbg/${libc}-test-libs"
             docker buildx imagetools create -t "${img}:latest" "${img}:x86-64" "${img}:aarch64"
           done
+          img="ghcr.io/pwndbg/bionic-test-libs"
+          docker buildx imagetools create -t "${img}:latest" "${img}:aarch64"

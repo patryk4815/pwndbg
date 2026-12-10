@@ -22,15 +22,16 @@ from ..harness.model import Cell
 from ..harness.model import Target
 from ..harness.model import host_target
 from . import libcs
-from . import ndk
 from .builder import OUT
 from .builder import OUT_OBJ
 from .builder import SRC
 from .builder import Arg
 from .builder import BuildSpec
 from .builder import InlineSource
+from .builder import MissingToolchain
 from .builder import Step
 from .builder import Tool
+from .builder import has_zig
 from .libcs import Libc
 
 
@@ -114,7 +115,7 @@ class Resolved:
 
     def unavailable_reason(self) -> str | None:
         if isinstance(self.binary, Assembly):
-            return None
+            return None if has_zig() else MissingToolchain("Zig is required to build fixtures")
         assert self.libc is not None
         if self.binary.oses and self.target.os not in self.binary.oses:
             return f"{self.binary.name} only builds for {'/'.join(sorted(self.binary.oses))}, not {self.target}"
@@ -125,7 +126,9 @@ class Resolved:
                 return reason
         if self.binary.strip_debug and self.target.arch != host_target().arch:
             if shutil.which(Tool.LLVM_STRIP.value) is None:
-                return "llvm-strip is required to strip debug info for a foreign architecture"
+                return MissingToolchain(
+                    "llvm-strip is required to strip debug info for a foreign architecture"
+                )
         suffix = Path(self.binary.source).suffix
         if suffix == ".asm":
             if self.target.os != "linux" or self.target.arch != "x86_64":
@@ -139,22 +142,15 @@ class Resolved:
             required_tools = (Tool.GO,)
         else:
             compiler = self._compiler()
-            if compiler in (Tool.NDK_CC, Tool.NDK_CXX):
-                try:
-                    ndk.toolchain()
-                except FileNotFoundError as e:
-                    return str(e)
-            required_tools = (
-                ()
-                if compiler in (Tool.ZIG_CC, Tool.ZIG_CXX, Tool.NDK_CC, Tool.NDK_CXX)
-                else (compiler,)
-            )
+            required_tools = () if compiler in (Tool.ZIG_CC, Tool.ZIG_CXX) else (compiler,)
+            if not required_tools and not has_zig():
+                return MissingToolchain(f"Zig is required to build {self.binary.name}")
             native = host_target()
             if required_tools and (self.target.arch, self.target.os) != (native.arch, native.os):
                 return f"{compiler.value} builds native fixtures for {host_target()}, not {self.target}"
         for tool in required_tools:
             if shutil.which(tool.value) is None:
-                return f"{tool.value} is required to build {self.binary.name}"
+                return MissingToolchain(f"{tool.value} is required to build {self.binary.name}")
         if suffix in (".asm", ".go"):
             return None
         return self.libc.unavailable_reason(self.target)
@@ -163,8 +159,6 @@ class Resolved:
         assert isinstance(self.binary, Binary) and self.libc is not None
         if self.binary.compiler is not None:
             return self.binary.compiler
-        if self.libc.kind == "bionic":
-            return Tool.NDK_CXX if self.binary.cxx else Tool.NDK_CC
         if self.libc.kind == "musl" and self.libc.root is not None:
             return Tool.CC
         if self.libc.kind == "musl" and self.libc.id.startswith("system-musl"):
@@ -239,14 +233,14 @@ class Resolved:
             ]
         else:
             compiler = self._compiler()
-            target_flags: tuple[str, ...]
+            target_flags: tuple[str, ...] = ()
+            zig_libc = None
             if compiler in (Tool.ZIG_CC, Tool.ZIG_CXX):
                 target_flags = ("-target", libc.zig_target(target))
-            elif compiler in (Tool.NDK_CC, Tool.NDK_CXX):
-                target_flags = (f"--target={target.arch}-linux-android{libc.version}",)
-            else:
-                target_flags = ()
-            argv = (
+                if libc.kind == "bionic":
+                    target_flags += ("-dynamic", "-pie")
+                    zig_libc = libc.bionic_zig_libc()
+            argv: tuple[Arg, ...] = (
                 compiler,
                 *target_flags,
                 *b.flags,
@@ -260,7 +254,7 @@ class Resolved:
                 *b.libs,
                 *libc.link_tail_flags(static=b.static),
             )
-            steps = [Step(argv)]
+            steps = [Step(argv, zig_libc=zig_libc)]
         if b.strip_debug:
             if target.os == "macos":
                 steps.append(Step((Tool.STRIP, "-S", OUT)))

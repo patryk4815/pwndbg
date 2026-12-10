@@ -25,6 +25,7 @@ from pathlib import Path
 
 from ..binaries.builder import Builder
 from ..binaries.builder import BuildStatus
+from ..binaries.builder import MissingToolchain
 from . import paths
 from . import probes
 from .collect import Case
@@ -66,6 +67,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "-v", "--verbose", action="store_true", help="show the output of every test"
     )
     parser.add_argument("--collect-only", action="store_true")
+    parser.add_argument(
+        "--require", choices=("all-toolchains",), help="fail tests that need a missing build tool"
+    )
     parser.add_argument("--list", action="store_true", help="list the profiles and tiers")
     return parser.parse_args(argv)
 
@@ -116,15 +120,23 @@ def run_cell(cell: Cell, args: argparse.Namespace) -> bool:
     Runs the tests of a cell. Returns whether anything failed.
     """
     print(f"\n========== {cell.name} ==========")
-    cases = [case for case in collect(cell) if re.search(args.filter, case.nodeid)]
+    require_toolchains = args.require == "all-toolchains"
+    cases = [
+        case
+        for case in collect(cell, require_toolchains=require_toolchains)
+        if re.search(args.filter, case.nodeid)
+    ]
     if args.collect_only:
+        failed = False
         for case in cases:
-            print(
-                case.nodeid
-                if case.skip_reason is None
-                else f"{case.nodeid}  (skip: {case.skip_reason})"
-            )
-        return False
+            if require_toolchains and isinstance(case.skip_reason, MissingToolchain):
+                print(f"{case.nodeid}  (fail: missing toolchain: {case.skip_reason})")
+                failed = True
+            elif case.skip_reason is not None:
+                print(f"{case.nodeid}  (skip: {case.skip_reason})")
+            else:
+                print(case.nodeid)
+        return failed
 
     builder = Builder(paths.BUILD_DIR, jobs=args.jobs)
     specs = {spec.path: spec for case in cases for spec in case.builds}
@@ -138,7 +150,10 @@ def run_cell(cell: Cell, args: argparse.Namespace) -> bool:
     lock = threading.Lock()
 
     def run_one(case: Case) -> None:
-        result = run_case(cell, case, timeout, args.pdb)
+        if require_toolchains and isinstance(case.skip_reason, MissingToolchain):
+            result = Result("failed", f"missing toolchain: {case.skip_reason}")
+        else:
+            result = run_case(cell, case, timeout, args.pdb)
         with lock:
             results[case.nodeid] = result
             print_result(case.nodeid, result, args.verbose)
