@@ -1,5 +1,12 @@
 [
   {
+    "version": "android-test",
+    "title": "android-test",
+    "aliases": [
+      "stable"
+    ]
+  },
+  {
     "version": "dev",
     "title": "dev",
     "aliases": []
